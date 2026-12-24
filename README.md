@@ -3,14 +3,17 @@
 *GLEEM Logs Every Electron Measured.*
 
 A Home Assistant integration for Brultech GreenEye Monitors. It is a rewrite of the built-in `greeneye_monitor` integration that uses the
-same domain, so it replaces the built-in one while installed. Needs Home Assistant 2026.8+.
+same domain, so it replaces the built-in one while installed. Needs Home Assistant 2026.11+.
 
-Status: tested against Home Assistant 2026.10.4 with a simulated GEM. **Not yet tried on
-real hardware.** Back up Home Assistant before installing.
+Status: running with one real GEM in Listen mode since December 2026. Connect mode and changing
+GEM settings have only been tested with a simulated GEM. Back up Home Assistant before installing.
 
 ## Install
 
-Copy `custom_components/greeneye_monitor` into your `config/custom_components` and restart.
+In the Marketplace (called HACS before Home Assistant 2026.11), add
+`https://github.com/cyberglitchlabs/gleem` as a custom repository of type Integration, download
+GLEEM and restart. Or copy `custom_components/greeneye_monitor` into your
+`config/custom_components` and restart. New versions are published as GitHub releases.
 
 Then add **GLEEM (GreenEye Monitor)** under Settings > Devices & services, and pick:
 
@@ -62,18 +65,25 @@ settings are unavailable through one. Channel names are kept in Home Assistant, 
 
 ## Not done yet
 
-Resetting counters, backing up and restoring settings, merged 240 V channels, automatic network
-discovery, and publishing through HACS.
+Resetting counters, backing up and restoring settings, merged 240 V channels, and automatic
+network discovery.
 
 ## Credits
 
 The settings layout follows jkeljo's
-[greeneye-monitor](https://github.com/jkeljo/greeneye-monitor) library (MIT).
+[greeneye-monitor](https://github.com/jkeljo/greeneye-monitor) library (MIT, see [NOTICE](NOTICE)).
 Holding back suspect counter readings and TCP keepalive follow ideas in
 [jeffegg/greeneye_ha](https://github.com/jeffegg/greeneye_ha) (MIT).
 
 ## Development
 
-    pip install pytest-homeassistant-custom-component siobrultech-protocols==0.14.0
+    uv venv --python 3.14 && . .venv/bin/activate
+    tools/install_test_deps.sh
     pytest
     python tools/fake_gem.py send <home-assistant-ip> 8000
+
+Pull requests are tested on the oldest supported Home Assistant (from `hacs.json`) and the
+current one. A weekly run tries the beta.
+
+To release, raise `version` in `manifest.json`. Once that is merged and the checks pass, the
+release is published automatically.

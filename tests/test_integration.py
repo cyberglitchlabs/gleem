@@ -1,8 +1,10 @@
 """End to end: real sockets, real packets."""
 
 import asyncio
+import json
 import socket
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -13,7 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.greeneye_monitor import hub as hub_module
 
@@ -340,3 +342,22 @@ async def test_silent_gem_goes_unavailable(hass: HomeAssistant) -> None:
     )
     assert hass.states.get(entity_id).state == "unavailable"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_uses_no_deprecated_apis(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    port = free_port()
+    await make_entry(hass, port)
+    await send(hass, port, 100, 105)
+    assert "will stop working in Home Assistant" not in caplog.text
+
+
+def test_library_pin_matches_manifest() -> None:
+    """Dependabot updates requirements_test.txt but cannot see the manifest."""
+    root = Path(__file__).parent.parent
+    manifest = json.loads(
+        (root / "custom_components" / DOMAIN / "manifest.json").read_text()
+    )
+    tested = (root / "requirements_test.txt").read_text().splitlines()
+    assert set(manifest["requirements"]) <= set(tested)
