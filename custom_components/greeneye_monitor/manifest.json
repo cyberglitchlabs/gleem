@@ -1,6 +1,7 @@
 {
   "domain": "greeneye_monitor",
   "name": "GLEEM (GreenEye Monitor)",
+  "after_dependencies": ["dhcp"],
   "codeowners": ["@putz612"],
   "config_flow": true,
   "dhcp": [{ "macaddress": "ACCF23*" }, { "macaddress": "F0FE6B*" }],
@@ -10,5 +11,5 @@
   "issue_tracker": "https://github.com/cyberglitchlabs/gleem/issues",
   "loggers": ["siobrultech_protocols"],
   "requirements": ["siobrultech-protocols==0.14.0"],
-  "version": "0.5.1"
+  "version": "0.5.2"
 }

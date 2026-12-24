@@ -30,7 +30,8 @@ delete the YAML. Pulse rates are now always per minute, so check any pulse count
 
 ## Model, firmware and links
 
-The GEM's device page shows its model, firmware (COM and ENG processors) and serial number.
+The GEM's device page shows its model, firmware (COM and ENG processors), serial number and the
+MAC address Home Assistant sees it on (wired or WiFi, whichever it uses).
 **Visit** there opens the network module's page, where WiFi and its password are set. The GEM's
 own setup page is on port 8000 of the same address; readings pause while it is in setup mode.
 

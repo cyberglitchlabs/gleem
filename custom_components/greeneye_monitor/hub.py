@@ -12,11 +12,15 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.const import CONF_HOST, CONF_MAC, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import (
+    CONNECTION_NETWORK_MAC,
+    DeviceInfo,
+    format_mac,
+)
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
@@ -60,6 +64,8 @@ _LOGGER = logging.getLogger(__name__)
 
 _ECM_FORMATS = (PacketFormatType.ECM_1220, PacketFormatType.ECM_1240)
 _RECONNECT_MAX = 60
+# Hi-Flying, who make the WiFi/Ethernet module.
+_WIFI_ETHERNET_MACS = ("ac:cf:23", "f0:fe:6b")
 
 type GemConfigEntry = ConfigEntry[GemHub]
 
@@ -186,38 +192,64 @@ class GemHub:
         """Inputs detected so far on a monitor."""
         return self.entry.data.get(CONF_MONITORS, {}).get(format_serial(serial), {})
 
-    def device_info(self, monitor: Monitor) -> DeviceInfo:
+    def device_info(self, serial: int) -> DeviceInfo:
         """Device for the GEM itself.
 
         What the GEM said about itself is remembered, so it is there after a restart too.
         """
-        known = self.known(monitor.serial)
+        known = self.known(serial)
+        key = format_serial(serial)
+        model = known.get(CONF_MODEL, "GreenEye Monitor")
+        mac = known.get(CONF_MAC)
+        # Some GEMs do not say which module they have, but the MAC address gives it away.
+        if "(" not in model and mac and mac.startswith(_WIFI_ETHERNET_MACS):
+            model = f"{model} (WiFi/Ethernet)"
         info = DeviceInfo(
-            identifiers={(DOMAIN, monitor.key)},
+            identifiers={(DOMAIN, key)},
             manufacturer="Brultech",
-            model=known.get(CONF_MODEL, "GreenEye Monitor"),
-            name=f"GEM {monitor.key}",
-            serial_number=monitor.key,
+            model=model,
+            name=f"GEM {key}",
+            serial_number=key,
         )
         if firmware := known.get(CONF_FIRMWARE):
             info.sw_version = firmware
+        if mac:
+            info.connections = {(CONNECTION_NETWORK_MAC, mac)}
         if host := known.get(CONF_HOST):
             info.configuration_url = str(URL.build(scheme="http", host=host))
         return info
 
     @callback
-    def _remember(self, monitor: Monitor, **values: Any) -> None:
+    def _find_mac(self, monitor: Monitor) -> None:
+        """Look the GEM's address up in Home Assistant's network discovery.
+
+        Only for GEMs that answered a command: otherwise the address can be a DashBox's.
+        """
+        if monitor.settings is None or "dhcp" not in self.hass.config.components:
+            return
+        from homeassistant.components.dhcp import (
+            async_discovered_service_info,
+        )
+
+        for device in async_discovered_service_info(self.hass):
+            if device.ip == monitor.protocol.host:
+                mac = format_mac(device.macaddress)
+                self._remember(monitor.serial, **{CONF_MAC: mac})
+                return
+
+    @callback
+    def _remember(self, serial: int, **values: Any) -> None:
         """Store facts about a GEM and show them on its device."""
-        known = self.known(monitor.serial)
+        known = self.known(serial)
         if all(known.get(key) == value for key, value in values.items()):
             return
         monitors = {**self.entry.data.get(CONF_MONITORS, {})}
-        monitors[monitor.key] = {**known, **values}
+        monitors[format_serial(serial)] = {**known, **values}
         self.hass.config_entries.async_update_entry(
             self.entry, data={**self.entry.data, CONF_MONITORS: monitors}
         )
         dr.async_get(self.hass).async_get_or_create_from_info(
-            config_entry_id=self.entry.entry_id, device_info=self.device_info(monitor)
+            config_entry_id=self.entry.entry_id, device_info=self.device_info(serial)
         )
 
     def monitor_options(self, serial: int) -> dict[str, Any]:
@@ -354,7 +386,9 @@ class GemHub:
                     publish = True
         detected = self._detect(monitor)
         if protocol.host:
-            self._remember(monitor, **{CONF_HOST: protocol.host})
+            self._remember(monitor.serial, **{CONF_HOST: protocol.host})
+        if CONF_MAC not in self.known(serial):
+            self._find_mac(monitor)
         if first:
             self._schedule_settings_read(serial)
         if first or detected:
@@ -443,6 +477,7 @@ class GemHub:
             )
             return
         monitor = self.monitors[serial]
+        self._find_mac(monitor)
         if monitor.firmware is None:
             await self._read_firmware(monitor)
 
@@ -453,7 +488,7 @@ class GemHub:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("GEM %s did not give its firmware: %r", monitor.key, err)
                 return
-        self._remember(monitor, **{CONF_FIRMWARE: monitor.firmware})
+        self._remember(monitor.serial, **{CONF_FIRMWARE: monitor.firmware})
 
     async def async_read_settings(self, serial: int) -> GemSettings:
         """Read the settings from the GEM and publish them."""
@@ -467,7 +502,7 @@ class GemHub:
                 ) from err
         monitor = self.monitors[serial]
         monitor.settings = settings
-        self._remember(monitor, **{CONF_MODEL: settings.model})
+        self._remember(monitor.serial, **{CONF_MODEL: settings.model})
         async_dispatcher_send(self.hass, self.signal_new_entities, serial)
         async_dispatcher_send(self.hass, self.signal_update(serial))
         return settings

@@ -2,6 +2,8 @@
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Load this plugin first: Home Assistant must be imported before any other plugin imports httpx.
+addopts = "-p pytest_homeassistant"
 
 [tool.ruff]
 target-version = "py314"

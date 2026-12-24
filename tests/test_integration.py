@@ -3,9 +3,10 @@
 import asyncio
 import json
 import socket
+import sys
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fake_gem import Settings, answer, make_packet
@@ -449,6 +450,51 @@ async def test_discovery_skips_known_and_other_devices(hass: HomeAssistant) -> N
     with patch.object(config_flow, "_read_serial") as read_serial:
         assert (await discover(hass, port))["reason"] == "already_configured"
     read_serial.assert_not_called()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_mac_address_from_network_discovery(hass: HomeAssistant) -> None:
+    """It names the model too when the GEM does not say which module it has."""
+    port = free_port()
+    mac = "f0:fe:6b:00:00:01"
+    other = MockConfigEntry(domain="unifi")
+    other.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=other.entry_id, connections={("mac", mac)}, name="Router's"
+    )
+    dhcp = MagicMock()
+    dhcp.async_discovered_service_info.return_value = [
+        DhcpServiceInfo(ip="192.0.2.7", hostname="", macaddress="001122334455"),
+        DhcpServiceInfo(ip="127.0.0.1", hostname="", macaddress="f0fe6b000001"),
+    ]
+    hass.config.components.add("dhcp")
+    gem = Settings()
+    gem.data[248] = 0xA6
+
+    def device(entry: MockConfigEntry) -> dr.DeviceEntry:
+        return registry.async_get_device_by_identifier(
+            (DOMAIN, "00101234"), entry.entry_id
+        )
+
+    with (
+        patch.dict(sys.modules, {"homeassistant.components.dhcp": dhcp}),
+        patch.object(hub_module, "PACKET_DELAY_CLEAR", timedelta(0)),
+    ):
+        entry = await make_entry(hass, port)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(make_packet(100))
+        await asyncio.sleep(0.1)
+        # Nothing has answered a command yet, so this could be a DashBox.
+        assert not device(entry).connections
+        replies = asyncio.create_task(answer(reader, writer, gem))
+        await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert device(entry).connections == {("mac", mac)}
+    assert device(entry).model == "GreenEye Monitor (WiFi/Ethernet)"
+    assert device(entry).name == "GEM 00101234"
+    writer.close()
+    replies.cancel()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

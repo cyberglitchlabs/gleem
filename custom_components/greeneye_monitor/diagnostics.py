@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant
 
 from .hub import GemConfigEntry
@@ -28,7 +28,7 @@ async def async_get_config_entry_diagnostics(
         )
     )
     return {
-        "data": async_redact_data(dict(entry.data), {CONF_HOST}),
+        "data": async_redact_data(dict(entry.data), {CONF_HOST, CONF_MAC}),
         "options": dict(entry.options),
         "monitors": [
             {
