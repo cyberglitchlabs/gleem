@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 
 @pytest.fixture(autouse=True)
-def setup(enable_custom_integrations, socket_enabled):
+def setup(socket_enabled):
     """Load the integration from this repository and allow local sockets."""
     import custom_components
 

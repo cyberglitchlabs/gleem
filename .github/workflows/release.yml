@@ -1,0 +1,40 @@
+name: Release
+
+# Publishes a release when main has a manifest version that was not released yet.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  validate:
+    uses: ./.github/workflows/validate.yml
+
+  release:
+    needs: [test, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(jq -r .version custom_components/greeneye_monitor/manifest.json)"
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "$tag" <<<"$tags"; then
+            echo "$tag is already released."
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          fi

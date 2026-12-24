@@ -46,9 +46,9 @@ class GemEntity(Entity):
         """
         ident = f"{self.monitor.key}-{kind}-{number}"
         names = self.hub.known(self.monitor.serial).get(CONF_NAMES, {})
-        parent = dr.async_get(self.hub.hass).async_get_or_create(
+        parent = dr.async_get(self.hub.hass).async_get_or_create_from_info(
             config_entry_id=self.hub.entry.entry_id,
-            **monitor_device(self.monitor),
+            device_info=monitor_device(self.monitor),
         )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, ident)},
