@@ -46,13 +46,13 @@ class Settings:
     """The settings a GEM reports, and the commands that change them."""
 
     def __init__(self) -> None:
-        data = bytearray(520)  # real firmware sends about this many
+        data = bytearray(512)
         data[1:49] = bytes([0x40]) * 48  # net metering off...
         data[3] = 0x00  # ...except channel 3
         data[49:97] = bytes([120]) * 48
         data[97:121] = bytes([0x33]) * 24
         data[121], data[122], data[123], data[124] = 100, 3, 5, INTERVAL
-        data[250], data[251] = 0x40, 48  # WiFi/Ethernet module
+        data[248], data[249] = 0x40, 48  # WiFi/Ethernet module
         self.data = data
 
     def response(self) -> bytes:
@@ -76,7 +76,7 @@ class Settings:
             old = self.data[97 + index // 2]
             self.data[97 + index // 2] = old & ~(0xF << shift) | int(match[2]) << shift
         elif command in ("TMPDGC", "TMPDGF"):
-            self.data[322] = 0x10 if command.endswith("F") else 0
+            self.data[320] = 0x10 if command.endswith("F") else 0
         elif command.startswith("SYSIVL"):
             return b"IVL\r\n"
         elif command.startswith("SYSDTM"):
