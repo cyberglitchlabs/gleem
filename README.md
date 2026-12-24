@@ -28,6 +28,16 @@ Leave your `greeneye_monitor:` YAML in place for the first restart. The port and
 imported, and power, voltage and temperature entities keep their IDs and history. Then
 delete the YAML. Pulse rates are now always per minute, so check any pulse counter's units.
 
+## Model, firmware and links
+
+The GEM's device page shows its model, firmware (COM and ENG processors) and serial number.
+**Visit** there opens the network module's page, where WiFi and its password are set. The GEM's
+own setup page is on port 8000 of the same address; readings pause while it is in setup mode.
+
+GEMs with the WiFi/Ethernet module are found on the network automatically if they accept
+connections on port 8000. A diagnostics download also asks that module, without changing
+anything, for its version and whether its WiFi access point has a password.
+
 ## What you get
 
 - One device per GEM, and one per CT channel, pulse counter and temperature probe.
@@ -65,8 +75,8 @@ settings are unavailable through one. Channel names are kept in Home Assistant, 
 
 ## Not done yet
 
-Resetting counters, backing up and restoring settings, merged 240 V channels, and automatic
-network discovery.
+Resetting counters, backing up and restoring settings, merged 240 V channels, setting up the
+GEM's network, and automatic discovery of other models.
 
 ## Credits
 

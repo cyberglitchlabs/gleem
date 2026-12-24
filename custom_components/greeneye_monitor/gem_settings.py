@@ -8,6 +8,7 @@ https://github.com/jkeljo/greeneye-monitor.
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -19,6 +20,7 @@ _PREFIX = "ALL\r\n"
 # Characters needed before every field below has arrived.
 _MIN_LENGTH = 1542
 _TIMEOUT_SECONDS = 10
+_NETWORK_MODULES = {2: "Ethernet", 3: "Ethernet", 4: "WiFi/Ethernet"}
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ class GemSettings:
 
     packet_format: PacketFormatType | None
     packet_send_interval: int
+    hardware: int
     num_channels: int
     temperature_unit: str  # "C" or "F"
     pt_type: int
@@ -35,6 +38,19 @@ class GemSettings:
     polarity_reversed: tuple[bool, ...]
     ct_types: tuple[int, ...]
     ct_ranges: tuple[int, ...]
+
+    @property
+    def model(self) -> str:
+        """Model, with the network module where the GEM reports one.
+
+        One hex digit of the hardware byte is the module and the other says whether there
+        is an XBee radio (0 or 1). Brultech's reference contradicts itself on which is
+        which, so a digit is only trusted when it cannot be the radio.
+        """
+        for digit in (self.hardware >> 4, self.hardware & 0x0F):
+            if module := _NETWORK_MODULES.get(digit):
+                return f"GreenEye Monitor ({module})"
+        return "GreenEye Monitor"
 
     def as_dict(self) -> dict[str, Any]:
         """For diagnostics."""
@@ -59,6 +75,7 @@ def parse_settings(response: str) -> GemSettings | None:
         packet_format = None
     # 7 bytes of module timers and COM2 options, 48 of packet options,
     # counter and temperature setup (68), then hardware and channel count.
+    hardware = data[250]
     num_channels = data[251]
     # Reserved and system (56), HTTP selections (8), packet options (2),
     # net metering (1), chunk size (2), pulse counters (1), then flags.
@@ -66,6 +83,7 @@ def parse_settings(response: str) -> GemSettings | None:
     return GemSettings(
         packet_format=packet_format,
         packet_send_interval=data[124],
+        hardware=hardware,
         num_channels=num_channels,
         temperature_unit="F" if flags & 0x10 else "C",
         pt_type=data[121],
@@ -75,6 +93,29 @@ def parse_settings(response: str) -> GemSettings | None:
         ct_types=tuple(data[49:97]),
         ct_ranges=tuple(ct_ranges),
     )
+
+
+def _parse_version(response: str) -> str | None:
+    """Parse a firmware version, with or without the command echoed before it."""
+    if not response.endswith("\r\n"):
+        return None
+    last = response.split()[-1:]
+    if not last or re.fullmatch(r"VR\d", last[0]):
+        return None
+    return last[0][:20]
+
+
+def _read_version(processor: int) -> ApiCall[None, str]:
+    return ApiCall(
+        gem_formatter=lambda _: f"^^^RQSVR{processor}",
+        gem_parser=_parse_version,
+        ecm_formatter=None,
+        ecm_parser=None,
+    )
+
+
+_READ_COM_VERSION = _read_version(1)
+_READ_ENG_VERSION = _read_version(2)
 
 
 def _write[T](formatter: Any) -> ApiCall[T, None]:
@@ -107,6 +148,16 @@ async def read_settings(protocol: BidirectionalProtocol, serial: int) -> GemSett
     async with call_api(_READ, protocol, serial) as send:
         async with asyncio.timeout(_TIMEOUT_SECONDS):
             return await send(None)
+
+
+async def read_firmware(protocol: BidirectionalProtocol, serial: int) -> str:
+    """Ask the GEM for the versions of its two processors, named as Brultech does."""
+    versions = []
+    for name, command in (("COM", _READ_COM_VERSION), ("ENG", _READ_ENG_VERSION)):
+        async with call_api(command, protocol, serial) as send:
+            async with asyncio.timeout(_TIMEOUT_SECONDS):
+                versions.append(f"{name} {await send(None)}")
+    return ", ".join(versions)
 
 
 async def write_setting[T](

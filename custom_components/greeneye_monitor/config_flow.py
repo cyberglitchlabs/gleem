@@ -17,7 +17,12 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
+from homeassistant.helpers.device_registry import format_mac
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+from siobrultech_protocols.gem import api
 from siobrultech_protocols.gem.protocol import (
+    ApiType,
+    BidirectionalProtocol,
     PacketProtocol,
     PacketProtocolMessage,
     PacketReceivedMessage,
@@ -40,8 +45,10 @@ from .const import (
     KIND_COUNT,
     MODE_CONNECT,
     MODE_LISTEN,
+    PACKET_DELAY_CLEAR,
     PULSE_UNITS,
 )
+from .hub import format_serial
 
 _PORT = selector.NumberSelector(
     selector.NumberSelectorConfig(
@@ -84,10 +91,31 @@ async def _test_connect(host: str, port: int) -> str | None:
     return None
 
 
+async def _read_serial(host: str, port: int) -> str | None:
+    """Return the serial number if a GEM answers at this address."""
+    protocol = BidirectionalProtocol(
+        asyncio.Queue(),
+        packet_delay_clear_time=PACKET_DELAY_CLEAR,
+        api_type=ApiType.GEM,
+    )
+    try:
+        async with asyncio.timeout(10):
+            await asyncio.get_running_loop().create_connection(
+                lambda: protocol, host, port
+            )
+        return format_serial(await api.get_serial_number(protocol))
+    except Exception:  # noqa: BLE001  # some other device that shares the MAC prefix
+        return None
+    finally:
+        protocol.close()
+
+
 class GemConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up the integration."""
 
     VERSION = 1
+    _host: str
+    _serial: str
 
     @staticmethod
     @callback
@@ -101,6 +129,49 @@ class GemConfigFlow(ConfigFlow, domain=DOMAIN):
         """Choose who opens the connection."""
         return self.async_show_menu(
             step_id="user", menu_options=[MODE_LISTEN, MODE_CONNECT]
+        )
+
+    async def async_step_dhcp(
+        self, discovery_info: DhcpServiceInfo
+    ) -> ConfigFlowResult:
+        """A device with a network module like the GEM's showed up."""
+        self._host = discovery_info.ip
+        await self.async_set_unique_id(format_mac(discovery_info.macaddress))
+        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+        entries = self._async_current_entries()
+        for entry in entries:
+            monitors = entry.data.get(CONF_MONITORS, {}).values()
+            if self._host in (
+                entry.data.get(CONF_HOST),
+                *(monitor.get(CONF_HOST) for monitor in monitors),
+            ):
+                return self.async_abort(reason="already_configured")
+        # Many products use these modules, so make sure that it is a GEM.
+        if (serial := await _read_serial(self._host, DEFAULT_PORT)) is None:
+            return self.async_abort(reason="not_gem")
+        if any(serial in entry.data.get(CONF_MONITORS, {}) for entry in entries):
+            return self.async_abort(reason="already_configured")
+        self._serial = serial
+        self.context["title_placeholders"] = {"name": f"GEM {serial}"}
+        return await self.async_step_discovery_confirm()
+
+    async def async_step_discovery_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add the GEM that was found."""
+        if user_input is not None:
+            return self._finish(
+                f"GreenEye Monitor ({self._host})",
+                {
+                    CONF_MODE: MODE_CONNECT,
+                    CONF_HOST: self._host,
+                    CONF_PORT: DEFAULT_PORT,
+                },
+            )
+        self._set_confirm_only()
+        return self.async_show_form(
+            step_id="discovery_confirm",
+            description_placeholders={"serial": self._serial, "host": self._host},
         )
 
     async def async_step_listen(

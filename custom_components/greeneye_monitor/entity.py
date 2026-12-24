@@ -15,17 +15,6 @@ from .const import CONF_NAMES, DOMAIN
 from .hub import GemConfigEntry, GemHub, Monitor
 
 
-def monitor_device(monitor: Monitor) -> DeviceInfo:
-    """Device for the GEM itself."""
-    return DeviceInfo(
-        identifiers={(DOMAIN, monitor.key)},
-        manufacturer="Brultech",
-        model="GreenEye Monitor",
-        name=f"GEM {monitor.key}",
-        serial_number=monitor.key,
-    )
-
-
 class GemEntity(Entity):
     """An entity fed by one monitor."""
 
@@ -37,7 +26,7 @@ class GemEntity(Entity):
         self.hub = hub
         self.monitor = monitor
         self._attr_unique_id = f"{monitor.serial}-{key}"
-        self._attr_device_info = monitor_device(monitor)
+        self._attr_device_info = hub.device_info(monitor)
 
     def use_input_device(self, kind: str, name: str, number: int) -> None:
         """Give an input (CT, pulse counter, probe) its own device.
@@ -48,7 +37,7 @@ class GemEntity(Entity):
         names = self.hub.known(self.monitor.serial).get(CONF_NAMES, {})
         parent = dr.async_get(self.hub.hass).async_get_or_create_from_info(
             config_entry_id=self.hub.entry.entry_id,
-            device_info=monitor_device(self.monitor),
+            device_info=self.hub.device_info(self.monitor),
         )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, ident)},
