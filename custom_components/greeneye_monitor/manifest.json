@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/cyberglitchlabs/gleem/issues",
   "loggers": ["siobrultech_protocols"],
   "requirements": ["siobrultech-protocols==0.14.0"],
-  "version": "0.5.2"
+  "version": "0.6.0"
 }

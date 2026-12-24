@@ -51,7 +51,8 @@
       "init": {
         "menu_options": {
           "general": "Update rate",
-          "monitor": "Inputs and pulse meters"
+          "monitor": "Inputs and pulse meters",
+          "access": "Allowed devices"
         }
       },
       "general": {
@@ -109,10 +110,22 @@
             }
           }
         }
+      },
+      "access": {
+        "title": "Allowed devices",
+        "description": "Only accept data from these IP addresses. Leave empty to accept any device that can reach the port. Give your GEM (or DashBox) a fixed address in your router first, because it is refused if its address changes.\n\nSending data now: {hosts}",
+        "data": {
+          "allowed": "IP addresses or networks"
+        },
+        "data_description": {
+          "allowed": "For example 192.168.1.50 or 192.168.1.0/24."
+        }
       }
     },
     "error": {
-      "bad_unit": "A pulse counter has a unit that does not match what it measures. Use pulses for a plain count, gal, L, ft³ or m³ for water, and ft³, CCF or m³ for gas."
+      "bad_unit": "A pulse counter has a unit that does not match what it measures. Use pulses for a plain count, gal, L, ft³ or m³ for water, and ft³, CCF or m³ for gas.",
+      "bad_address": "Enter IP addresses such as 192.168.1.50, or networks such as 192.168.1.0/24.",
+      "blocks_gem": "That would refuse a GEM that is sending data now. Include its address."
     },
     "abort": {
       "no_monitors": "No GEM has sent data yet."
@@ -187,6 +200,23 @@
     },
     "not_applied": {
       "message": "The GEM was sent the change but still reports the old value."
+    }
+  },
+  "issues": {
+    "new_gem": {
+      "title": "New GEM {serial} is sending data",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Add GEM {serial}?",
+            "description": "A device at {host} is sending data as GEM {serial}, which is not set up. Add it only if it is yours. To keep it out, close this and ignore the repair."
+          }
+        }
+      }
+    },
+    "refused": {
+      "title": "No GEM data, and some connections were refused",
+      "description": "No GEM is sending data. These addresses were refused because they are not in the allowed list: {hosts}. If your GEM's address changed, update the list under Settings > Devices & services > GLEEM > Configure > Allowed devices."
     }
   }
 }

@@ -74,6 +74,20 @@ Nothing is written to the GEM unless you change it. After a change the settings 
 back, and you get an error if the GEM did not take it. A DashBox cannot pass commands, so
 settings are unavailable through one. Channel names are kept in Home Assistant, not on the GEM.
 
+## Who can send data
+
+In Listen mode the port is open to your whole network, and the GEM's protocol has no password.
+So GLEEM:
+
+- Adds the first GEM it hears by itself, but asks under **Settings > Repairs** before adding another.
+- Ignores a second address claiming to be a GEM that is still connected.
+- Keeps at most 16 connections, and closes those that deliver nothing useful for 10 minutes.
+
+For more protection, list your GEM's IP address under **Configure > Allowed devices**. Everything
+else is then refused. Reserve the address in your router first, so that it does not change. An
+address can still be faked by a device on the same network, so do not forward the port through
+your router.
+
 ## Not done yet
 
 Resetting counters, backing up and restoring settings, merged 240 V channels, setting up the

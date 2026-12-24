@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import socket
 import time
@@ -16,6 +17,7 @@ from homeassistant.const import CONF_HOST, CONF_MAC, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import (
     CONNECTION_NETWORK_MAC,
     DeviceInfo,
@@ -39,6 +41,7 @@ from yarl import URL
 from .const import (
     ACTIVE_AMPS,
     ACTIVE_WATTS,
+    CONF_ALLOWED,
     CONF_CHANNELS,
     CONF_FIRMWARE,
     CONF_MODE,
@@ -50,9 +53,13 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    IDLE_CONNECTION_AFTER,
+    MAX_CONNECTIONS,
+    MAX_PENDING_GEMS,
     MAX_PLAUSIBLE_WATTS,
     MIN_UNAVAILABLE_AFTER,
     MODE_CONNECT,
+    MODE_LISTEN,
     PACKET_DELAY_CLEAR,
     RECONNECT_AFTER,
     SETTINGS_REFRESH,
@@ -75,6 +82,28 @@ def format_serial(serial: int) -> str:
     return f"{serial:08}"
 
 
+def is_allowed(host: str | None, allowed: list[str]) -> bool:
+    """Whether an address is in a list of addresses and networks. Empty allows all."""
+    if not allowed:
+        return True
+    if host is None:
+        return False
+    address = ipaddress.ip_address(host)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return any(address in ipaddress.ip_network(item, strict=False) for item in allowed)
+
+
+@callback
+def async_approve(hass: HomeAssistant, entry: ConfigEntry, key: str) -> None:
+    """Accept data from a GEM from now on."""
+    monitors = entry.data.get(CONF_MONITORS, {})
+    if key not in monitors:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_MONITORS: {**monitors, key: {}}}
+        )
+
+
 def _enable_keepalive(transport: asyncio.BaseTransport) -> None:
     """Have the OS notice a peer that vanished without closing the connection."""
     if (sock := transport.get_extra_info("socket")) is None:
@@ -90,18 +119,30 @@ def _enable_keepalive(transport: asyncio.BaseTransport) -> None:
 
 
 class _Protocol(BidirectionalProtocol):
-    def __init__(self, queue: asyncio.Queue[PacketProtocolMessage]) -> None:
+    def __init__(
+        self,
+        queue: asyncio.Queue[PacketProtocolMessage],
+        admit: Callable[[_Protocol], bool],
+    ) -> None:
         super().__init__(
             queue, packet_delay_clear_time=PACKET_DELAY_CLEAR, api_type=ApiType.GEM
         )
         # The protocol handles one command at a time.
         self.lock = asyncio.Lock()
         self.host: str | None = None
+        self._admit = admit
+        self.opened = time.monotonic()
+        # When this connection last delivered data that was used.
+        self.last_used: float | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         _enable_keepalive(transport)
         if peer := transport.get_extra_info("peername"):
             self.host = peer[0]
+        if not self._admit(self):
+            assert isinstance(transport, asyncio.Transport)
+            transport.abort()
+            return
         super().connection_made(transport)
 
 
@@ -170,11 +211,19 @@ class GemHub:
         self.entry = entry
         self.monitors: dict[int, Monitor] = {}
         self._queue: asyncio.Queue[PacketProtocolMessage] = asyncio.Queue()
-        self._protocols: set[BidirectionalProtocol] = set()
+        self._protocols: set[_Protocol] = set()
         self._server: asyncio.Server | None = None
         self._unsub: list[Callable[[], None]] = []
         self._lost: asyncio.Event = asyncio.Event()
-        self._last_data = time.monotonic()
+        self._last_data = self._started = time.monotonic()
+        self._listening = entry.data[CONF_MODE] == MODE_LISTEN
+        self._allowed: list[str] = entry.options.get(CONF_ALLOWED, [])
+        # Addresses turned away because they are not in the allowed list.
+        self._refused: set[str | None] = set()
+        # GEMs sending from two addresses at once, already reported.
+        self._impostors: set[tuple[int, str | None]] = set()
+        # New GEMs the user was asked about.
+        self._asked: set[str] = set()
         self.signal_new_entities = f"{DOMAIN}_{entry.entry_id}_new"
 
     def signal_update(self, serial: int) -> str:
@@ -267,10 +316,114 @@ class GemHub:
         return list(self.known(serial).get(kind, []))
 
     def _protocol(self) -> _Protocol:
-        protocol = _Protocol(self._queue)
+        protocol = _Protocol(self._queue, self._admit)
         self._protocols.add(protocol)
         self._last_data = time.monotonic()
         return protocol
+
+    @callback
+    def _admit(self, protocol: _Protocol) -> bool:
+        """Decide whether a connection may stay open."""
+        if not self._listening:
+            return True
+        host = protocol.host
+        if not is_allowed(host, self._allowed):
+            if host not in self._refused and len(self._refused) < MAX_CONNECTIONS:
+                self._refused.add(host)
+                _LOGGER.warning(
+                    "Refused a connection from %s, which is not an allowed address",
+                    host,
+                )
+            return False
+        if len(self._protocols) > MAX_CONNECTIONS:
+            # Drop the one least likely to be a GEM: never useful, then oldest.
+            worst = min(self._protocols, key=lambda p: (p.last_used or 0, p.opened))
+            if worst is protocol:
+                return False
+            self._protocols.discard(worst)
+            worst.close()
+        return True
+
+    @callback
+    def _is_trusted(self, serial: int, protocol: _Protocol) -> bool:
+        """Whether to use a packet that arrived on the listening port.
+
+        Anything that can reach the port can claim any serial number.
+        """
+        key = format_serial(serial)
+        monitors = self.entry.data.get(CONF_MONITORS, {})
+        if monitors and key not in monitors:
+            self._ask_to_add(key, protocol.host)
+            return False
+        monitor = self.monitors.get(serial)
+        if (
+            monitor is None
+            or not monitor.available
+            or monitor.protocol not in self._protocols
+            or monitor.protocol.host == protocol.host
+        ):
+            return True
+        # The GEM is still connected from elsewhere, so this is not it.
+        impostor = (serial, protocol.host)
+        if impostor not in self._impostors and len(self._impostors) < MAX_CONNECTIONS:
+            self._impostors.add(impostor)
+            _LOGGER.warning(
+                "Ignoring data from %s, which claims to be GEM %s at %s",
+                protocol.host,
+                key,
+                monitor.protocol.host,
+            )
+        return False
+
+    @callback
+    def _ask_to_add(self, key: str, host: str | None) -> None:
+        """Offer a GEM that was not seen before as a repair."""
+        if key in self._asked or len(self._asked) >= MAX_PENDING_GEMS:
+            return
+        self._asked.add(key)
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._new_gem_issue(key),
+            data={"entry_id": self.entry.entry_id, "serial": key},
+            is_fixable=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="new_gem",
+            translation_placeholders={"serial": key, "host": str(host)},
+        )
+
+    def _new_gem_issue(self, key: str) -> str:
+        return f"new_gem_{self.entry.entry_id}_{key}"
+
+    @callback
+    def _report_refused(self) -> None:
+        """Explain missing data when the allowed list may be the reason."""
+        issue_id = f"refused_{self.entry.entry_id}"
+        if any(monitor.available for monitor in self.monitors.values()):
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        elif self._refused and time.monotonic() - self._started > MIN_UNAVAILABLE_AFTER:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="refused",
+                translation_placeholders={
+                    "hosts": ", ".join(sorted(map(str, self._refused)))
+                },
+            )
+
+    @callback
+    def _close_idle_connections(self) -> None:
+        """Close incoming connections that have not delivered anything useful."""
+        if not self._listening:
+            return
+        limit = time.monotonic() - IDLE_CONNECTION_AFTER
+        for protocol in list(self._protocols):
+            if (protocol.last_used or protocol.opened) < limit:
+                self._protocols.discard(protocol)
+                protocol.close()
 
     async def async_start(self) -> None:
         """Open the server or the outgoing connection. Raises OSError."""
@@ -304,6 +457,14 @@ class GemHub:
         """Close all sockets."""
         while self._unsub:
             self._unsub.pop()()
+        for key in self._asked:
+            issue = ir.async_get(self.hass).async_get_issue(
+                DOMAIN, self._new_gem_issue(key)
+            )
+            # Deleting an ignored one would forget that it was ignored.
+            if issue and issue.dismissed_version is None:
+                ir.async_delete_issue(self.hass, DOMAIN, issue.issue_id)
+        ir.async_delete_issue(self.hass, DOMAIN, f"refused_{self.entry.entry_id}")
         if self._server:
             self._server.close()
         for protocol in self._protocols:
@@ -350,7 +511,9 @@ class GemHub:
             _LOGGER.debug("Ignoring a packet from an ECM; only GEMs are supported")
             return
         serial = packet.device_id * 100000 + packet.serial_number
-        now = self._last_data = time.monotonic()
+        if self._listening and not self._is_trusted(serial, protocol):
+            return
+        now = self._last_data = protocol.last_used = time.monotonic()
         monitor = self.monitors.get(serial)
         first = monitor is None
         guard = monitor.guard if monitor else CounterGuard()
@@ -430,6 +593,7 @@ class GemHub:
     @callback
     def _check_silent(self, _now: Any = None) -> None:
         self._drop_quiet_connection()
+        self._close_idle_connections()
         limit = max(MIN_UNAVAILABLE_AFTER, 3 * self.update_interval)
         for monitor in self.monitors.values():
             if monitor.available and time.monotonic() - monitor.last_seen > max(
@@ -438,6 +602,7 @@ class GemHub:
                 monitor.available = False
                 _LOGGER.info("GEM %s stopped sending data", monitor.key)
                 async_dispatcher_send(self.hass, self.signal_update(monitor.serial))
+        self._report_refused()
 
     @callback
     def _drop_quiet_connection(self) -> None:

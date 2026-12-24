@@ -10,17 +10,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fake_gem import Settings, answer, make_packet
+from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.greeneye_monitor import config_flow
 from custom_components.greeneye_monitor import hub as hub_module
+from custom_components.greeneye_monitor.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
 from custom_components.greeneye_monitor.gem_settings import (
     _parse_version,
     parse_settings,
@@ -537,6 +542,150 @@ async def test_silent_gem_goes_unavailable(hass: HomeAssistant) -> None:
         "sensor", DOMAIN, f"{SERIAL}-current-1"
     )
     assert hass.states.get(entity_id).state == "unavailable"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_new_gem_needs_approval(hass: HomeAssistant) -> None:
+    assert await async_setup_component(hass, "repairs", {})
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100)  # the first one is added by itself
+    _, writer = await asyncio.open_connection("127.0.0.1", port)
+
+    async def packets(*serials: int) -> None:
+        for serial in serials:
+            writer.write(make_packet(100, serial=serial))
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+
+    await packets(*range(2000, 2020))
+    assert list(entry.data["monitors"]) == ["00101234"]
+    assert list(entry.runtime_data.monitors) == [SERIAL]
+    issues = [i for i in ir.async_get(hass).issues.values() if i.domain == DOMAIN]
+    assert len(issues) == 5  # not one for each
+
+    flow = repairs_flow_manager(hass)
+    result = await flow.async_init(DOMAIN, context={"issue_id": issues[0].issue_id})
+    assert result["step_id"] == "confirm"
+    assert result["description_placeholders"]["serial"] == "00102000"
+    assert list(entry.data["monitors"]) == ["00101234"]
+    result = await flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await packets(2000, 2001)
+    assert list(entry.data["monitors"]) == ["00101234", "00102000"]
+    writer.close()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not [i for i in ir.async_get(hass).issues.values() if i.domain == DOMAIN]
+
+
+async def test_second_address_cannot_replace_a_connected_gem(
+    hass: HomeAssistant,
+) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    _, gem = await asyncio.open_connection("127.0.0.1", port)
+    gem.write(make_packet(100))
+    await asyncio.sleep(0.1)
+    monitor = entry.runtime_data.monitors[SERIAL]
+    trusted = monitor.protocol
+    _, other = await asyncio.open_connection(
+        "127.0.0.1", port, local_addr=("127.0.0.2", 0)
+    )
+    other.write(make_packet(110))
+    await asyncio.sleep(0.1)
+    assert monitor.protocol is trusted
+    assert monitor.packet.seconds == 100
+
+    # Once the GEM is gone, it may come back from another address.
+    gem.close()
+    await asyncio.sleep(0.1)
+    other.write(make_packet(120))
+    await asyncio.sleep(0.1)
+    assert monitor.protocol.host == "127.0.0.2"
+    assert monitor.packet.seconds == 120
+    other.close()
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_allowed_devices(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100)
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "access"})
+    assert result["description_placeholders"]["hosts"] == "127.0.0.1"
+    for allowed, error in ((["gem"], "bad_address"), (["192.0.2.1"], "blocks_gem")):
+        result = await flow.async_configure(result["flow_id"], {"allowed": allowed})
+        assert result["errors"] == {"base": error}
+    result = await flow.async_configure(
+        result["flow_id"], {"allowed": ["127.0.0.1", "192.0.2.0/24"]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    reader, writer = await asyncio.open_connection(
+        "127.0.0.1", port, local_addr=("127.0.0.2", 0)
+    )
+    with pytest.raises((ConnectionError, asyncio.IncompleteReadError)):
+        await asyncio.wait_for(reader.readexactly(1), 5)
+    writer.close()
+    hub = entry.runtime_data
+    assert not hub.monitors
+
+    # With no data at all, a repair points at the list. It goes once data arrives.
+    issue = (DOMAIN, f"refused_{entry.entry_id}")
+    hub._started -= 3600
+    hub._check_silent()
+    assert ir.async_get(hass).async_get_issue(*issue)
+    await send(hass, port, 120)
+    assert SERIAL in hub.monitors
+    hub._check_silent()
+    assert not ir.async_get(hass).async_get_issue(*issue)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_connections_are_limited(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    _, gem = await asyncio.open_connection("127.0.0.1", port)
+    gem.write(make_packet(100))
+    await asyncio.sleep(0.1)
+    hub = entry.runtime_data
+    trusted = hub.monitors[SERIAL].protocol
+    idle = [(await asyncio.open_connection("127.0.0.1", port))[1] for _ in range(30)]
+    await asyncio.sleep(0.2)
+    assert len(hub._protocols) == 16
+    assert trusted in hub._protocols
+
+    for protocol in hub._protocols - {trusted}:
+        protocol.opened -= 3600
+    hub._check_silent()
+    assert hub._protocols == {trusted}
+    gem.write(make_packet(110))
+    await asyncio.sleep(0.1)
+    assert hub.monitors[SERIAL].packet.seconds == 110
+    for writer in [gem, *idle]:
+        writer.close()
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_diagnostics_hide_serial_and_addresses(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100)
+    hass.config_entries.async_update_entry(entry, options={"allowed": ["127.0.0.1"]})
+    with patch(
+        "custom_components.greeneye_monitor.diagnostics.query_module",
+        return_value=None,
+    ):
+        result = await async_get_config_entry_diagnostics(hass, entry)
+    assert list(result["data"]["monitors"]) == ["GEM 1"]
+    assert result["monitors"][0]["gem"] == "GEM 1"
+    assert "101234" not in str(result)
+    assert "127.0.0.1" not in str(result)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

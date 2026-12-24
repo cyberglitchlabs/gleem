@@ -9,8 +9,20 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant
 
+from .const import CONF_ALLOWED, CONF_MONITORS
 from .hub import GemConfigEntry
 from .network_module import query_module
+
+
+def _without_serials(config: dict[str, Any], labels: dict[str, str]) -> dict[str, Any]:
+    """Number the GEMs instead of giving their serial numbers."""
+    if CONF_MONITORS not in config:
+        return config
+    monitors = {
+        labels.setdefault(key, f"GEM {len(labels) + 1}"): value
+        for key, value in config[CONF_MONITORS].items()
+    }
+    return {**config, CONF_MONITORS: monitors}
 
 
 async def async_get_config_entry_diagnostics(
@@ -27,11 +39,15 @@ async def async_get_config_entry_diagnostics(
             hosts, await asyncio.gather(*map(query_module, hosts.values())), strict=True
         )
     )
+    labels: dict[str, str] = {}
+    data = _without_serials(dict(entry.data), labels)
+    options = _without_serials(dict(entry.options), labels)
     return {
-        "data": async_redact_data(dict(entry.data), {CONF_HOST, CONF_MAC}),
-        "options": dict(entry.options),
+        "data": async_redact_data(data, {CONF_HOST, CONF_MAC}),
+        "options": async_redact_data(options, {CONF_ALLOWED}),
         "monitors": [
             {
+                "gem": labels.get(m.key),
                 "format": m.packet.type,
                 "interval": m.interval,
                 "available": m.available,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from typing import Any
 
 import probatio
@@ -29,6 +30,7 @@ from siobrultech_protocols.gem.protocol import (
 )
 
 from .const import (
+    CONF_ALLOWED,
     CONF_CHANNELS,
     CONF_KIND,
     CONF_MODE,
@@ -48,7 +50,7 @@ from .const import (
     PACKET_DELAY_CLEAR,
     PULSE_UNITS,
 )
-from .hub import format_serial
+from .hub import format_serial, is_allowed
 
 _PORT = selector.NumberSelector(
     selector.NumberSelectorConfig(
@@ -275,7 +277,50 @@ class GemOptionsFlow(OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Top menu."""
-        return self.async_show_menu(step_id="init", menu_options=["general", "monitor"])
+        options = ["general", "monitor"]
+        if self.config_entry.data[CONF_MODE] == MODE_LISTEN:
+            options.append("access")
+        return self.async_show_menu(step_id="init", menu_options=options)
+
+    async def async_step_access(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Which addresses may send data."""
+        errors: dict[str, str] = {}
+        hub = getattr(self.config_entry, "runtime_data", None)
+        monitors = hub.monitors.values() if hub else ()
+        current = {m.protocol.host for m in monitors if m.available and m.protocol.host}
+        if user_input is not None:
+            allowed = [item.strip() for item in user_input.get(CONF_ALLOWED, [])]
+            allowed = [item for item in allowed if item]
+            try:
+                for item in allowed:
+                    ipaddress.ip_network(item, strict=False)
+                blocked = [host for host in current if not is_allowed(host, allowed)]
+            except ValueError:
+                errors["base"] = "bad_address"
+            else:
+                if blocked:
+                    errors["base"] = "blocks_gem"
+            if not errors:
+                return self.async_create_entry(
+                    data={**self.config_entry.options, CONF_ALLOWED: allowed}
+                )
+            suggested = user_input.get(CONF_ALLOWED, [])
+        else:
+            suggested = self.config_entry.options.get(CONF_ALLOWED, [])
+        return self.async_show_form(
+            step_id="access",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Optional(
+                        CONF_ALLOWED, description={"suggested_value": suggested}
+                    ): selector.TextSelector(selector.TextSelectorConfig(multiple=True))
+                }
+            ),
+            description_placeholders={"hosts": ", ".join(sorted(current)) or "-"},
+            errors=errors,
+        )
 
     async def async_step_general(
         self, user_input: dict[str, Any] | None = None
