@@ -15,6 +15,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
@@ -28,12 +30,15 @@ from siobrultech_protocols.gem.protocol import (
     PacketProtocolMessage,
     PacketReceivedMessage,
 )
+from yarl import URL
 
 from .const import (
     ACTIVE_AMPS,
     ACTIVE_WATTS,
     CONF_CHANNELS,
+    CONF_FIRMWARE,
     CONF_MODE,
+    CONF_MODEL,
     CONF_MONITORS,
     CONF_PULSES,
     CONF_RETURNED,
@@ -48,7 +53,7 @@ from .const import (
     RECONNECT_AFTER,
     SETTINGS_REFRESH,
 )
-from .gem_settings import GemSettings, read_settings, write_setting
+from .gem_settings import GemSettings, read_firmware, read_settings, write_setting
 from .guard import CounterGuard
 
 _LOGGER = logging.getLogger(__name__)
@@ -85,9 +90,12 @@ class _Protocol(BidirectionalProtocol):
         )
         # The protocol handles one command at a time.
         self.lock = asyncio.Lock()
+        self.host: str | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         _enable_keepalive(transport)
+        if peer := transport.get_extra_info("peername"):
+            self.host = peer[0]
         super().connection_made(transport)
 
 
@@ -106,6 +114,7 @@ class Monitor:
     interval: int | None = None
     available: bool = True
     settings: GemSettings | None = None
+    firmware: str | None = None
 
     @property
     def key(self) -> str:
@@ -176,6 +185,40 @@ class GemHub:
     def known(self, serial: int) -> dict[str, Any]:
         """Inputs detected so far on a monitor."""
         return self.entry.data.get(CONF_MONITORS, {}).get(format_serial(serial), {})
+
+    def device_info(self, monitor: Monitor) -> DeviceInfo:
+        """Device for the GEM itself.
+
+        What the GEM said about itself is remembered, so it is there after a restart too.
+        """
+        known = self.known(monitor.serial)
+        info = DeviceInfo(
+            identifiers={(DOMAIN, monitor.key)},
+            manufacturer="Brultech",
+            model=known.get(CONF_MODEL, "GreenEye Monitor"),
+            name=f"GEM {monitor.key}",
+            serial_number=monitor.key,
+        )
+        if firmware := known.get(CONF_FIRMWARE):
+            info.sw_version = firmware
+        if host := known.get(CONF_HOST):
+            info.configuration_url = str(URL.build(scheme="http", host=host))
+        return info
+
+    @callback
+    def _remember(self, monitor: Monitor, **values: Any) -> None:
+        """Store facts about a GEM and show them on its device."""
+        known = self.known(monitor.serial)
+        if all(known.get(key) == value for key, value in values.items()):
+            return
+        monitors = {**self.entry.data.get(CONF_MONITORS, {})}
+        monitors[monitor.key] = {**known, **values}
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, CONF_MONITORS: monitors}
+        )
+        dr.async_get(self.hass).async_get_or_create_from_info(
+            config_entry_id=self.entry.entry_id, device_info=self.device_info(monitor)
+        )
 
     def monitor_options(self, serial: int) -> dict[str, Any]:
         """User settings for a monitor."""
@@ -310,6 +353,8 @@ class GemHub:
                     monitor.reference = packet
                     publish = True
         detected = self._detect(monitor)
+        if protocol.host:
+            self._remember(monitor, **{CONF_HOST: protocol.host})
         if first:
             self._schedule_settings_read(serial)
         if first or detected:
@@ -396,6 +441,19 @@ class GemHub:
                 "Could not read settings from GEM %s; a DashBox cannot pass them on",
                 format_serial(serial),
             )
+            return
+        monitor = self.monitors[serial]
+        if monitor.firmware is None:
+            await self._read_firmware(monitor)
+
+    async def _read_firmware(self, monitor: Monitor) -> None:
+        async with monitor.protocol.lock:
+            try:
+                monitor.firmware = await read_firmware(monitor.protocol, monitor.serial)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("GEM %s did not give its firmware: %r", monitor.key, err)
+                return
+        self._remember(monitor, **{CONF_FIRMWARE: monitor.firmware})
 
     async def async_read_settings(self, serial: int) -> GemSettings:
         """Read the settings from the GEM and publish them."""
@@ -407,7 +465,9 @@ class GemHub:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="read_failed"
                 ) from err
-        self.monitors[serial].settings = settings
+        monitor = self.monitors[serial]
+        monitor.settings = settings
+        self._remember(monitor, **{CONF_MODEL: settings.model})
         async_dispatcher_send(self.hass, self.signal_new_entities, serial)
         async_dispatcher_send(self.hass, self.signal_update(serial))
         return settings

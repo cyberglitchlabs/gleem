@@ -52,7 +52,7 @@ class Settings:
         data[49:97] = bytes([120]) * 48
         data[97:121] = bytes([0x33]) * 24
         data[121], data[122], data[123], data[124] = 100, 3, 5, INTERVAL
-        data[251] = 48
+        data[250], data[251] = 0x40, 48  # WiFi/Ethernet module
         self.data = data
 
     def response(self) -> bytes:
@@ -64,6 +64,10 @@ class Settings:
         command = re.sub(r"^NMB\d{5}", "", command)
         if command == "RQSALL":
             return self.response()
+        if command == "RQSSRN":
+            return b"00101234\r\n"
+        if command in ("RQSVR1", "RQSVR2"):
+            return b"4.17\r\n" if command.endswith("1") else b"1.42\r\n"
         if match := re.fullmatch(r"C(\d\d)TYP(\d+)", command):
             self.data[48 + int(match[1])] = int(match[2])
         elif match := re.fullmatch(r"C(\d\d)RNG(\d)", command):

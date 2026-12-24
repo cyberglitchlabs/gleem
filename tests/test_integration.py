@@ -14,10 +14,17 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.greeneye_monitor import config_flow
 from custom_components.greeneye_monitor import hub as hub_module
+from custom_components.greeneye_monitor.gem_settings import (
+    _parse_version,
+    parse_settings,
+)
+from custom_components.greeneye_monitor.network_module import query_module
 
 DOMAIN = "greeneye_monitor"
 SERIAL = 100000 + 1234
@@ -327,6 +334,137 @@ async def test_view_and_change_gem_settings(hass: HomeAssistant) -> None:
     writer.close()
     replies.cancel()
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_device_page_shows_model_firmware_and_link(hass: HomeAssistant) -> None:
+    port = free_port()
+    with patch.object(hub_module, "PACKET_DELAY_CLEAR", timedelta(0)):
+        entry = await make_entry(hass, port)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        replies = asyncio.create_task(answer(reader, writer, Settings()))
+        writer.write(make_packet(100))
+        await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+
+    def device() -> dr.DeviceEntry:
+        return dr.async_get(hass).async_get_device_by_identifier(
+            (DOMAIN, "00101234"), entry.entry_id
+        )
+
+    assert device().model == "GreenEye Monitor (WiFi/Ethernet)"
+    assert device().sw_version == "COM 4.17, ENG 1.42"
+    assert device().configuration_url == "http://127.0.0.1"
+    writer.close()
+    replies.cancel()
+
+    # Still there after a restart, even if the GEM does not answer this time.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await send(hass, port, 120)
+    assert device().model == "GreenEye Monitor (WiFi/Ethernet)"
+    assert device().sw_version == "COM 4.17, ENG 1.42"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("hardware", "model"),
+    [
+        (0x00, "GreenEye Monitor"),
+        (0x11, "GreenEye Monitor"),
+        (0x30, "GreenEye Monitor (Ethernet)"),
+        (0x04, "GreenEye Monitor (WiFi/Ethernet)"),
+        (0x14, "GreenEye Monitor (WiFi/Ethernet)"),
+        (0x41, "GreenEye Monitor (WiFi/Ethernet)"),
+    ],
+)
+def test_model(hardware: int, model: str) -> None:
+    gem = Settings()
+    gem.data[250] = hardware
+    assert parse_settings(gem.response().decode()).model == model
+
+
+@pytest.mark.parametrize(
+    ("reply", "version"),
+    [
+        ("4.1", None),
+        ("VR1\r\n", None),
+        ("4.17\r\n", "4.17"),
+        ("VR1\r\n4.17\r\n", "4.17"),
+    ],
+)
+def test_firmware_reply(reply: str, version: str | None) -> None:
+    assert _parse_version(reply) == version
+
+
+async def discover(hass: HomeAssistant, port: int) -> dict:
+    with (
+        patch.object(config_flow, "DEFAULT_PORT", port),
+        patch.object(config_flow, "PACKET_DELAY_CLEAR", timedelta(0)),
+    ):
+        return await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": "dhcp"},
+            data=DhcpServiceInfo(
+                ip="127.0.0.1", hostname="gem", macaddress="f0fe6b000001"
+            ),
+        )
+
+
+async def test_discovery(hass: HomeAssistant) -> None:
+    async def gem(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(make_packet(100))
+        await answer(reader, writer, Settings())
+
+    server = await asyncio.start_server(gem, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    result = await discover(hass, port)
+    assert result["step_id"] == "discovery_confirm"
+    assert result["description_placeholders"]["serial"] == "00101234"
+    with patch.object(config_flow, "DEFAULT_PORT", port):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"mode": "connect", "host": "127.0.0.1", "port": port}
+    await hass.async_block_till_done()
+    assert (await discover(hass, port))["reason"] == "already_configured"
+    await hass.config_entries.async_unload(result["result"].entry_id)
+    server.close()
+
+
+async def test_discovery_skips_known_and_other_devices(hass: HomeAssistant) -> None:
+    assert (await discover(hass, free_port()))["reason"] == "not_gem"
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100)
+    with patch.object(config_flow, "_read_serial") as read_serial:
+        assert (await discover(hass, port))["reason"] == "already_configured"
+    read_serial.assert_not_called()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_network_module_query_only_reads_and_hides_password() -> None:
+    asked = []
+
+    class Module(asyncio.DatagramProtocol):
+        def connection_made(self, transport: asyncio.DatagramTransport) -> None:
+            self.transport = transport
+
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+            asked.append(data)
+            replies = {
+                b"HF-A11ASSISTHREAD": b"192.0.2.1,F0FE6B000001,HF-A11",
+                b"AT+VER\r": b"+ok=4.02\r\n\r\n",
+                b"AT+WAKEY\r": b"+ok=WPA2PSK,AES,hunter22\r\n\r\n",
+            }
+            if data in replies:
+                self.transport.sendto(replies[data], addr)
+
+    transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+        Module, local_addr=("127.0.0.1", 0)
+    )
+    result = await query_module("127.0.0.1", transport.get_extra_info("sockname")[1])
+    await asyncio.sleep(0.05)
+    transport.close()
+    assert result == {"version": "4.02", "access_point_security": "WPA2PSK,AES"}
+    assert not any(b"=" in message for message in asked)
 
 
 async def test_silent_gem_goes_unavailable(hass: HomeAssistant) -> None:

@@ -15,6 +15,8 @@ CONF_RETURNED: Final = "returned"
 CONF_PULSES: Final = "pulses"
 CONF_TEMPERATURES: Final = "temperatures"
 CONF_NAMES: Final = "names"
+CONF_MODEL: Final = "model"
+CONF_FIRMWARE: Final = "firmware"
 
 CONF_UPDATE_INTERVAL: Final = "update_interval"
 CONF_KIND: Final = "kind"

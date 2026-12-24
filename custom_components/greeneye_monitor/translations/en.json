@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "How is the GEM connected?",
@@ -28,6 +29,10 @@
           "host": "Host",
           "port": "Port"
         }
+      },
+      "discovery_confirm": {
+        "title": "GreenEye Monitor found",
+        "description": "GEM {serial} answered at {host}. Add it and have Home Assistant connect to it?"
       }
     },
     "error": {
@@ -37,7 +42,8 @@
     },
     "abort": {
       "already_configured": "Already configured",
-      "reconfigure_successful": "Reconfigured"
+      "reconfigure_successful": "Reconfigured",
+      "not_gem": "No GreenEye Monitor answered at that address"
     }
   },
   "options": {
