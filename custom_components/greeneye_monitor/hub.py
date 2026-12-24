@@ -12,11 +12,15 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.const import CONF_HOST, CONF_MAC, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import (
+    CONNECTION_NETWORK_MAC,
+    DeviceInfo,
+    format_mac,
+)
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
@@ -39,7 +43,6 @@ from .const import (
     CONF_FIRMWARE,
     CONF_MODE,
     CONF_MODEL,
-    CONF_MODULE,
     CONF_MONITORS,
     CONF_PULSES,
     CONF_RETURNED,
@@ -61,6 +64,8 @@ _LOGGER = logging.getLogger(__name__)
 
 _ECM_FORMATS = (PacketFormatType.ECM_1220, PacketFormatType.ECM_1240)
 _RECONNECT_MAX = 60
+# Hi-Flying, who make the WiFi/Ethernet module.
+_WIFI_ETHERNET_MACS = ("ac:cf:23", "f0:fe:6b")
 
 type GemConfigEntry = ConfigEntry[GemHub]
 
@@ -195,9 +200,10 @@ class GemHub:
         known = self.known(serial)
         key = format_serial(serial)
         model = known.get(CONF_MODEL, "GreenEye Monitor")
-        # Some GEMs do not say which module they have, but its network address can.
-        if "(" not in model and (module := known.get(CONF_MODULE)):
-            model = f"{model} ({module})"
+        mac = known.get(CONF_MAC)
+        # Some GEMs do not say which module they have, but the MAC address gives it away.
+        if "(" not in model and mac and mac.startswith(_WIFI_ETHERNET_MACS):
+            model = f"{model} (WiFi/Ethernet)"
         info = DeviceInfo(
             identifiers={(DOMAIN, key)},
             manufacturer="Brultech",
@@ -207,16 +213,29 @@ class GemHub:
         )
         if firmware := known.get(CONF_FIRMWARE):
             info.sw_version = firmware
+        if mac:
+            info.connections = {(CONNECTION_NETWORK_MAC, mac)}
         if host := known.get(CONF_HOST):
             info.configuration_url = str(URL.build(scheme="http", host=host))
         return info
 
     @callback
-    def async_module_found(self, host: str) -> None:
-        """Note that the GEM at this address has the WiFi/Ethernet module."""
-        for key, known in self.entry.data.get(CONF_MONITORS, {}).items():
-            if known.get(CONF_HOST) == host:
-                self._remember(int(key), **{CONF_MODULE: "WiFi/Ethernet"})
+    def _find_mac(self, monitor: Monitor) -> None:
+        """Look the GEM's address up in Home Assistant's network discovery.
+
+        Only for GEMs that answered a command: otherwise the address can be a DashBox's.
+        """
+        if monitor.settings is None or "dhcp" not in self.hass.config.components:
+            return
+        from homeassistant.components.dhcp import (
+            async_discovered_service_info,
+        )
+
+        for device in async_discovered_service_info(self.hass):
+            if device.ip == monitor.protocol.host:
+                mac = format_mac(device.macaddress)
+                self._remember(monitor.serial, **{CONF_MAC: mac})
+                return
 
     @callback
     def _remember(self, serial: int, **values: Any) -> None:
@@ -368,6 +387,8 @@ class GemHub:
         detected = self._detect(monitor)
         if protocol.host:
             self._remember(monitor.serial, **{CONF_HOST: protocol.host})
+        if CONF_MAC not in self.known(serial):
+            self._find_mac(monitor)
         if first:
             self._schedule_settings_read(serial)
         if first or detected:
@@ -456,6 +477,7 @@ class GemHub:
             )
             return
         monitor = self.monitors[serial]
+        self._find_mac(monitor)
         if monitor.firmware is None:
             await self._read_firmware(monitor)
 

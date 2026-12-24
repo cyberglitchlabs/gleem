@@ -8,7 +8,6 @@ from typing import Any
 import probatio
 from homeassistant.config_entries import (
     ConfigEntry,
-    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
@@ -146,8 +145,6 @@ class GemConfigFlow(ConfigFlow, domain=DOMAIN):
                 entry.data.get(CONF_HOST),
                 *(monitor.get(CONF_HOST) for monitor in monitors),
             ):
-                if entry.state is ConfigEntryState.LOADED:
-                    entry.runtime_data.async_module_found(self._host)
                 return self.async_abort(reason="already_configured")
         # Many products use these modules, so make sure that it is a GEM.
         if (serial := await _read_serial(self._host, DEFAULT_PORT)) is None:
