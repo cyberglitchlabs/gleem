@@ -452,6 +452,29 @@ async def test_discovery_skips_known_and_other_devices(hass: HomeAssistant) -> N
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_model_from_network_address(hass: HomeAssistant) -> None:
+    """A GEM that does not say which module it has is named by its MAC address."""
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100)
+
+    def model() -> str:
+        return (
+            dr.async_get(hass)
+            .async_get_device_by_identifier((DOMAIN, "00101234"), entry.entry_id)
+            .model
+        )
+
+    assert model() == "GreenEye Monitor"
+    # After a restart the GEM can be discovered before it sends anything.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert (await discover(hass, port))["reason"] == "already_configured"
+    assert model() == "GreenEye Monitor (WiFi/Ethernet)"
+    await send(hass, port, 110)
+    assert model() == "GreenEye Monitor (WiFi/Ethernet)"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_network_module_query_only_reads_and_hides_password() -> None:
     asked = []
 

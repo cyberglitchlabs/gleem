@@ -39,6 +39,7 @@ from .const import (
     CONF_FIRMWARE,
     CONF_MODE,
     CONF_MODEL,
+    CONF_MODULE,
     CONF_MONITORS,
     CONF_PULSES,
     CONF_RETURNED,
@@ -186,18 +187,23 @@ class GemHub:
         """Inputs detected so far on a monitor."""
         return self.entry.data.get(CONF_MONITORS, {}).get(format_serial(serial), {})
 
-    def device_info(self, monitor: Monitor) -> DeviceInfo:
+    def device_info(self, serial: int) -> DeviceInfo:
         """Device for the GEM itself.
 
         What the GEM said about itself is remembered, so it is there after a restart too.
         """
-        known = self.known(monitor.serial)
+        known = self.known(serial)
+        key = format_serial(serial)
+        model = known.get(CONF_MODEL, "GreenEye Monitor")
+        # Some GEMs do not say which module they have, but its network address can.
+        if "(" not in model and (module := known.get(CONF_MODULE)):
+            model = f"{model} ({module})"
         info = DeviceInfo(
-            identifiers={(DOMAIN, monitor.key)},
+            identifiers={(DOMAIN, key)},
             manufacturer="Brultech",
-            model=known.get(CONF_MODEL, "GreenEye Monitor"),
-            name=f"GEM {monitor.key}",
-            serial_number=monitor.key,
+            model=model,
+            name=f"GEM {key}",
+            serial_number=key,
         )
         if firmware := known.get(CONF_FIRMWARE):
             info.sw_version = firmware
@@ -206,18 +212,25 @@ class GemHub:
         return info
 
     @callback
-    def _remember(self, monitor: Monitor, **values: Any) -> None:
+    def async_module_found(self, host: str) -> None:
+        """Note that the GEM at this address has the WiFi/Ethernet module."""
+        for key, known in self.entry.data.get(CONF_MONITORS, {}).items():
+            if known.get(CONF_HOST) == host:
+                self._remember(int(key), **{CONF_MODULE: "WiFi/Ethernet"})
+
+    @callback
+    def _remember(self, serial: int, **values: Any) -> None:
         """Store facts about a GEM and show them on its device."""
-        known = self.known(monitor.serial)
+        known = self.known(serial)
         if all(known.get(key) == value for key, value in values.items()):
             return
         monitors = {**self.entry.data.get(CONF_MONITORS, {})}
-        monitors[monitor.key] = {**known, **values}
+        monitors[format_serial(serial)] = {**known, **values}
         self.hass.config_entries.async_update_entry(
             self.entry, data={**self.entry.data, CONF_MONITORS: monitors}
         )
         dr.async_get(self.hass).async_get_or_create_from_info(
-            config_entry_id=self.entry.entry_id, device_info=self.device_info(monitor)
+            config_entry_id=self.entry.entry_id, device_info=self.device_info(serial)
         )
 
     def monitor_options(self, serial: int) -> dict[str, Any]:
@@ -354,7 +367,7 @@ class GemHub:
                     publish = True
         detected = self._detect(monitor)
         if protocol.host:
-            self._remember(monitor, **{CONF_HOST: protocol.host})
+            self._remember(monitor.serial, **{CONF_HOST: protocol.host})
         if first:
             self._schedule_settings_read(serial)
         if first or detected:
@@ -453,7 +466,7 @@ class GemHub:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("GEM %s did not give its firmware: %r", monitor.key, err)
                 return
-        self._remember(monitor, **{CONF_FIRMWARE: monitor.firmware})
+        self._remember(monitor.serial, **{CONF_FIRMWARE: monitor.firmware})
 
     async def async_read_settings(self, serial: int) -> GemSettings:
         """Read the settings from the GEM and publish them."""
@@ -467,7 +480,7 @@ class GemHub:
                 ) from err
         monitor = self.monitors[serial]
         monitor.settings = settings
-        self._remember(monitor, **{CONF_MODEL: settings.model})
+        self._remember(monitor.serial, **{CONF_MODEL: settings.model})
         async_dispatcher_send(self.hass, self.signal_new_entities, serial)
         async_dispatcher_send(self.hass, self.signal_update(serial))
         return settings
