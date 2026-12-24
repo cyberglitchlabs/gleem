@@ -22,6 +22,6 @@ jobs:
           activate-environment: true
       - name: Use the newest Home Assistant, betas included
         run: sed -i -E "s/^(homeassistant|pytest-homeassistant)==.*/\1/" requirements_test.txt
-      - run: uv pip install --prerelease=allow -r requirements_test.txt
+      - run: tools/install_test_deps.sh --prerelease=allow
       - run: uv pip list | grep -i homeassistant
       - run: pytest

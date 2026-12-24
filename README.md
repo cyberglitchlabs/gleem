@@ -77,7 +77,8 @@ Holding back suspect counter readings and TCP keepalive follow ideas in
 
 ## Development
 
-    pip install -r requirements_test.txt
+    uv venv --python 3.14 && . .venv/bin/activate
+    tools/install_test_deps.sh
     pytest
     python tools/fake_gem.py send <home-assistant-ip> 8000
 
