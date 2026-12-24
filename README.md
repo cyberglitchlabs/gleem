@@ -1,0 +1,79 @@
+# GLEEM
+
+*GLEEM Logs Every Electron Measured.*
+
+A Home Assistant integration for Brultech GreenEye Monitors. It is a rewrite of the built-in `greeneye_monitor` integration that uses the
+same domain, so it replaces the built-in one while installed. Needs Home Assistant 2026.8+.
+
+Status: tested against Home Assistant 2026.10.4 with a simulated GEM. **Not yet tried on
+real hardware.** Back up Home Assistant before installing.
+
+## Install
+
+Copy `custom_components/greeneye_monitor` into your `config/custom_components` and restart.
+
+Then add **GLEEM (GreenEye Monitor)** under Settings > Devices & services, and pick:
+
+- **Listen**: the GEM sends to Home Assistant (same as the built-in integration).
+- **Connect**: Home Assistant connects to the GEM's IP and port.
+
+Use a BIN48 or BIN32 packet format. ECM-1220/1240 monitors are not supported.
+
+## Moving from the built-in integration
+
+Leave your `greeneye_monitor:` YAML in place for the first restart. The port and names are
+imported, and power, voltage and temperature entities keep their IDs and history. Then
+delete the YAML. Pulse rates are now always per minute, so check any pulse counter's units.
+
+## What you get
+
+- One device per GEM, and one per CT channel, pulse counter and temperature probe.
+  Rename a channel's device to "Dryer" and all its entities follow.
+- Per channel: power (negative when exporting), current, energy, and energy returned
+  where the GEM has counted any. Energy comes from the GEM's lifetime counters, so it
+  works in the Energy dashboard with no helpers and survives Home Assistant restarts.
+- Pulse counters as water, gas or plain meters (total and rate).
+- Line voltage, temperatures and the GEM's own settings (below).
+- A counter reading that no circuit could produce is held back until three packets agree,
+  so a glitch cannot spike the Energy dashboard.
+- In Connect mode a connection that goes quiet is closed and reopened.
+- Entities go unavailable when the GEM goes quiet. Diagnostics can be downloaded.
+
+Channels appear once they carry current. Under **Configure > Inputs and pulse meters** you
+can choose them yourself (after that, new ones are no longer added automatically).
+
+## GEM settings
+
+Home Assistant reads the GEM's settings when it first hears from it, every hour after that,
+and when you press **Read settings**. So changes made on the GEM's own web page show up here.
+
+| Setting | Where | Can change |
+| --- | --- | --- |
+| CT type and range | each channel device | yes |
+| Temperature unit | GEM device | yes |
+| Packet interval | GEM device | yes |
+| Clock | GEM device (Sync clock) | yes |
+| Net metering, reversed polarity | each channel device | view only |
+| PT type and range, packet format, channel count | diagnostics download | view only |
+
+Nothing is written to the GEM unless you change it. After a change the settings are read
+back, and you get an error if the GEM did not take it. A DashBox cannot pass commands, so
+settings are unavailable through one. Channel names are kept in Home Assistant, not on the GEM.
+
+## Not done yet
+
+Resetting counters, backing up and restoring settings, merged 240 V channels, automatic network
+discovery, and publishing through HACS.
+
+## Credits
+
+The settings layout follows jkeljo's
+[greeneye-monitor](https://github.com/jkeljo/greeneye-monitor) library (MIT).
+Holding back suspect counter readings and TCP keepalive follow ideas in
+[jeffegg/greeneye_ha](https://github.com/jeffegg/greeneye_ha) (MIT).
+
+## Development
+
+    pip install pytest-homeassistant-custom-component siobrultech-protocols==0.14.0
+    pytest
+    python tools/fake_gem.py send <home-assistant-ip> 8000

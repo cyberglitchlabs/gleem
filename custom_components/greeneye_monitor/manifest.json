@@ -1,0 +1,13 @@
+{
+  "domain": "greeneye_monitor",
+  "name": "GLEEM (GreenEye Monitor)",
+  "codeowners": ["@putz612"],
+  "config_flow": true,
+  "documentation": "https://github.com/cyberglitchlabs/gleem",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/cyberglitchlabs/gleem/issues",
+  "loggers": ["siobrultech_protocols"],
+  "requirements": ["siobrultech-protocols==0.14.0"],
+  "version": "0.3.0"
+}

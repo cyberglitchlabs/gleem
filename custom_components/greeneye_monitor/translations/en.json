@@ -1,0 +1,186 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "How is the GEM connected?",
+        "menu_options": {
+          "listen": "The GEM sends data to Home Assistant",
+          "connect": "Home Assistant connects to the GEM"
+        }
+      },
+      "reconfigure": {
+        "title": "How is the GEM connected?",
+        "menu_options": {
+          "listen": "The GEM sends data to Home Assistant",
+          "connect": "Home Assistant connects to the GEM"
+        }
+      },
+      "listen": {
+        "title": "Listen for GEMs",
+        "description": "Set the GEM's packet destination to this Home Assistant and the port below, using a BIN48 or BIN32 packet format.",
+        "data": {
+          "port": "Port"
+        }
+      },
+      "connect": {
+        "title": "Connect to a GEM",
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        }
+      }
+    },
+    "error": {
+      "port_in_use": "Something is already using that port. Remove the old YAML setup and restart, or choose another port.",
+      "cannot_connect": "Could not connect.",
+      "no_data": "Connected, but no data packet arrived. Check that real-time packets are on and the format is BIN48 or BIN32."
+    },
+    "abort": {
+      "already_configured": "Already configured",
+      "reconfigure_successful": "Reconfigured"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "menu_options": {
+          "general": "Update rate",
+          "monitor": "Inputs and pulse meters"
+        }
+      },
+      "general": {
+        "data": {
+          "update_interval": "Seconds between updates"
+        },
+        "data_description": {
+          "update_interval": "Power is averaged over this window, so no energy is missed with longer values."
+        }
+      },
+      "monitor": {
+        "data": {
+          "serial": "Monitor"
+        }
+      },
+      "inputs": {
+        "title": "Inputs in use",
+        "data": {
+          "channels": "CT channels",
+          "pulses": "Pulse counters",
+          "temperatures": "Temperature probes",
+          "temperature_unit": "Temperature unit, if the GEM's settings cannot be read"
+        },
+        "sections": {
+          "pulse_1": {
+            "name": "Pulse counter 1",
+            "data": {
+              "kind": "What it measures",
+              "unit": "Unit",
+              "per_pulse": "Amount per pulse"
+            }
+          },
+          "pulse_2": {
+            "name": "Pulse counter 2",
+            "data": {
+              "kind": "What it measures",
+              "unit": "Unit",
+              "per_pulse": "Amount per pulse"
+            }
+          },
+          "pulse_3": {
+            "name": "Pulse counter 3",
+            "data": {
+              "kind": "What it measures",
+              "unit": "Unit",
+              "per_pulse": "Amount per pulse"
+            }
+          },
+          "pulse_4": {
+            "name": "Pulse counter 4",
+            "data": {
+              "kind": "What it measures",
+              "unit": "Unit",
+              "per_pulse": "Amount per pulse"
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "bad_unit": "A pulse counter has a unit that does not match what it measures. Use pulses for a plain count, gal, L, ft³ or m³ for water, and ft³, CCF or m³ for gas."
+    },
+    "abort": {
+      "no_monitors": "No GEM has sent data yet."
+    }
+  },
+  "selector": {
+    "kind": {
+      "options": {
+        "count": "Plain count",
+        "water": "Water",
+        "gas": "Gas"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "energy": {
+        "name": "Energy"
+      },
+      "energy_returned": {
+        "name": "Energy returned"
+      },
+      "pulse_total": {
+        "name": "Total"
+      },
+      "pulse_rate": {
+        "name": "Rate"
+      }
+    },
+    "number": {
+      "packet_interval": {
+        "name": "Packet interval"
+      },
+      "ct_type": {
+        "name": "CT type"
+      },
+      "ct_range": {
+        "name": "CT range"
+      }
+    },
+    "button": {
+      "sync_clock": {
+        "name": "Sync clock"
+      },
+      "read_settings": {
+        "name": "Read settings"
+      }
+    },
+    "select": {
+      "temperature_unit": {
+        "name": "Temperature unit"
+      }
+    },
+    "binary_sensor": {
+      "net_metering": {
+        "name": "Net metering"
+      },
+      "polarity_reversed": {
+        "name": "Polarity reversed"
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Could not open the connection to the GEM."
+    },
+    "command_failed": {
+      "message": "The GEM did not accept the command. A DashBox cannot forward commands."
+    },
+    "read_failed": {
+      "message": "Could not read the settings from the GEM. A DashBox cannot pass them on."
+    },
+    "not_applied": {
+      "message": "The GEM was sent the change but still reports the old value."
+    }
+  }
+}

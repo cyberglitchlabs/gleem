@@ -1,0 +1,342 @@
+"""End to end: real sockets, real packets."""
+
+import asyncio
+import socket
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+from fake_gem import Settings, answer, make_packet
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.greeneye_monitor import hub as hub_module
+
+DOMAIN = "greeneye_monitor"
+SERIAL = 100000 + 1234
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+async def send(hass: HomeAssistant, port: int, *seconds: int) -> None:
+    _, writer = await asyncio.open_connection("127.0.0.1", port)
+    for value in seconds:
+        writer.write(make_packet(value))
+        await writer.drain()
+        await asyncio.sleep(0.1)
+    writer.close()
+    await hass.async_block_till_done()
+
+
+def value(hass: HomeAssistant, key: str, platform: str = "sensor") -> float:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        platform, DOMAIN, f"{SERIAL}-{key}"
+    )
+    assert entity_id, key
+    return float(hass.states.get(entity_id).state)
+
+
+async def make_entry(hass: HomeAssistant, port: int) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, data={"mode": "listen", "port": port})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_entities_and_values(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100, 110)
+
+    assert value(hass, "current-1") == 1200
+    assert value(hass, "current-3") == -2000
+    assert value(hass, "amps-1") == 10
+    assert value(hass, "energy-1") == pytest.approx(1200 * 110 / 3_600_000)
+    assert value(hass, "energy-3") == 0
+    assert value(hass, "returned-3") == pytest.approx(2000 * 110 / 3_600_000)
+    assert value(hass, "volts-1") == 120.5
+    assert value(hass, "temp-1") == 21.5
+    assert value(hass, "pulse-total-1") == 11
+    assert value(hass, "pulse-1") == 6
+    assert value(hass, "packet_interval", "number") == 10
+    registry = er.async_get(hass)
+    assert not registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}-current-4")
+    assert not registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}-returned-1")
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "00101234-channels-1"), entry.entry_id
+    )
+    assert device.via_device_id
+
+    # Entities come back after a reload, and unloading frees the port.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await send(hass, port, 120, 130)
+    assert value(hass, "current-1") == 1200
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_gem_restart_does_not_spike(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 5000, 5010, 5)
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{SERIAL}-current-1"
+    )
+    assert hass.states.get(entity_id).state == "unknown"
+    # The fake GEM's counters reset too, so three packets confirm the new values.
+    await send(hass, port, 15, 25, 35)
+    assert value(hass, "current-1") == 1200
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_turning_an_input_off(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100, 110)
+
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "monitor"})
+    assert result["step_id"] == "inputs"
+    pulses = {
+        "pulse_1": {"kind": "water", "unit": "gal", "per_pulse": 0.5},
+        **{
+            f"pulse_{n}": {"kind": "count", "unit": "pulses", "per_pulse": 1}
+            for n in (2, 3, 4)
+        },
+    }
+    result = await flow.async_configure(
+        result["flow_id"],
+        {"channels": ["1"], "pulses": ["1"], "temperatures": [], **pulses},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    await send(hass, port, 120, 130)
+
+    registry = er.async_get(hass)
+    assert not registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}-current-2")
+    assert not registry.async_get_entity_id("sensor", DOMAIN, f"{SERIAL}-temp-1")
+    assert value(hass, "pulse-total-1") == 6.5
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_flow_listen(hass: HomeAssistant) -> None:
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "listen"})
+    with socket.socket() as busy:
+        busy.bind(("0.0.0.0", 0))
+        busy.listen()
+        result = await flow.async_configure(
+            result["flow_id"], {"port": busy.getsockname()[1]}
+        )
+        assert result["errors"] == {"base": "port_in_use"}
+    result = await flow.async_configure(result["flow_id"], {"port": free_port()})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.config_entries.async_unload(result["result"].entry_id)
+
+
+async def test_connect_mode(hass: HomeAssistant) -> None:
+    async def gem(_, writer: asyncio.StreamWriter) -> None:
+        try:
+            for seconds in (100, 110, 120):
+                writer.write(make_packet(seconds))
+                await writer.drain()
+                await asyncio.sleep(0.2)
+        except ConnectionError:
+            pass  # the config flow hangs up after its first packet
+
+    server = await asyncio.start_server(gem, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": "user"})
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "connect"})
+    result = await flow.async_configure(
+        result["flow_id"], {"host": "127.0.0.1", "port": port}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await asyncio.sleep(1)
+    await hass.async_block_till_done()
+    assert value(hass, "current-1") == 1200
+    await hass.config_entries.async_unload(result["result"].entry_id)
+    server.close()
+
+
+async def test_yaml_import_keeps_history(hass: HomeAssistant) -> None:
+    port = free_port()
+    old = er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{SERIAL}-current-1", suggested_object_id="dryer"
+    )
+    assert await async_setup_component(
+        hass,
+        DOMAIN,
+        {
+            DOMAIN: {
+                "port": port,
+                "monitors": [
+                    {
+                        "serial_number": "00101234",
+                        "channels": [{"number": 1, "name": "Dryer"}],
+                    }
+                ],
+            }
+        },
+    )
+    await hass.async_block_till_done()
+    await send(hass, port, 100, 110)
+    assert hass.states.get(old.entity_id).state == "1200.0"
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "00101234-channels-1"), entry.entry_id
+    )
+    assert device.name == "Dryer"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_glitched_counter_is_held_back(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    _, writer = await asyncio.open_connection("127.0.0.1", port)
+
+    async def packet(seconds: int, counter: int | None = None) -> float:
+        override = None if counter is None else {0: counter}
+        writer.write(make_packet(seconds, counters=override))
+        await writer.drain()
+        await asyncio.sleep(0.1)
+        await hass.async_block_till_done()
+        state = er.async_get(hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{SERIAL}-energy-1"
+        )
+        return hass.states.get(state).state
+
+    assert await packet(100) == "unknown"  # one reading is not yet trusted
+    good = float(await packet(110))
+    for bad in (5, 2**39):  # a drop, then an impossible jump
+        assert float(await packet(120, bad)) == pytest.approx(good)
+    assert float(await packet(140)) == pytest.approx(1200 * 140 / 3_600_000)
+    assert entry.runtime_data.monitors[SERIAL].guard.rejected == 2
+
+    # A real reset is believed once three packets agree.
+    await packet(150, 0)
+    await packet(160, 12_000)
+    assert float(await packet(170, 24_000)) == pytest.approx(24_000 / 3_600_000)
+    writer.close()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_quiet_connection_is_reopened(hass: HomeAssistant) -> None:
+    connections = []
+
+    async def gem(_, writer: asyncio.StreamWriter) -> None:
+        connections.append(writer)
+        writer.write(make_packet(100 + 10 * len(connections)))  # then nothing
+
+    server = await asyncio.start_server(gem, "127.0.0.1", 0)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "mode": "connect",
+            "host": "127.0.0.1",
+            "port": server.sockets[0].getsockname()[1],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await asyncio.sleep(0.2)
+    hub = entry.runtime_data
+    hub._check_silent()
+    assert len(connections) == 1  # not quiet long enough
+
+    hub._last_data -= 3600
+    hub._check_silent()
+    await asyncio.sleep(1.5)
+    await hass.async_block_till_done()
+    assert len(connections) == 2
+    assert value(hass, "current-1") == 1200
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    for writer in connections:
+        writer.close()
+    server.close()
+
+
+async def test_view_and_change_gem_settings(hass: HomeAssistant) -> None:
+    port = free_port()
+    gem = Settings()
+    with patch.object(hub_module, "PACKET_DELAY_CLEAR", timedelta(0)):
+        entry = await make_entry(hass, port)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        replies = asyncio.create_task(answer(reader, writer, gem))
+        for seconds in (100, 110):
+            writer.write(make_packet(seconds))
+            await asyncio.sleep(0.3)
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+
+    def entity(platform: str, key: str) -> str:
+        entity_id = registry.async_get_entity_id(platform, DOMAIN, f"{SERIAL}-{key}")
+        assert entity_id, key
+        return entity_id
+
+    def state(platform: str, key: str) -> str:
+        return hass.states.get(entity(platform, key)).state
+
+    async def call(platform: str, service: str, key: str, **data: object) -> None:
+        data["entity_id"] = entity(platform, key)
+        await hass.services.async_call(platform, service, data, blocking=True)
+
+    assert state("number", "ct_type-1") == "120"
+    assert state("number", "ct_range-2") == "3"
+    assert state("binary_sensor", "net_metering-1") == "off"
+    assert state("binary_sensor", "net_metering-3") == "on"
+    assert state("select", "temperature_unit") == "°C"
+
+    await call("number", "set_value", "ct_type-1", value=40)
+    await call("number", "set_value", "ct_range-2", value=6)
+    await call("select", "select_option", "temperature_unit", option="°F")
+    assert gem.data[49] == 40
+    assert gem.data[97] == 0x63
+    assert state("number", "ct_type-1") == "40"
+    assert state("number", "ct_range-2") == "6"
+    assert state("select", "temperature_unit") == "°F"
+    await call("number", "set_value", "packet_interval", value=8)
+
+    # A change made on the GEM itself shows up after reading again.
+    gem.data[50] = 99
+    await call("button", "press", "read_settings")
+    assert state("number", "ct_type-2") == "99"
+
+    # A GEM that ignores a command is reported, not silently believed.
+    original = gem.handle
+    gem.handle = lambda command: original(command) if "RQS" in command else b""
+    with pytest.raises(HomeAssistantError):
+        await call("number", "set_value", "ct_type-1", value=41)
+    assert state("number", "ct_type-1") == "40"
+
+    writer.close()
+    replies.cancel()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_silent_gem_goes_unavailable(hass: HomeAssistant) -> None:
+    port = free_port()
+    entry = await make_entry(hass, port)
+    await send(hass, port, 100, 110)
+    hub = entry.runtime_data
+    hub.monitors[SERIAL].last_seen -= 3600
+    hub._check_silent()
+    await hass.async_block_till_done()
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{SERIAL}-current-1"
+    )
+    assert hass.states.get(entity_id).state == "unavailable"
+    assert await hass.config_entries.async_unload(entry.entry_id)
