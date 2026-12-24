@@ -47,8 +47,9 @@ class GemSettings:
         is an XBee radio (0 or 1). Brultech's reference contradicts itself on which is
         which, so a digit is only trusted when it cannot be the radio.
         """
-        for digit in (self.hardware >> 4, self.hardware & 0x0F):
-            if module := _NETWORK_MODULES.get(digit):
+        high, low = self.hardware >> 4, self.hardware & 0x0F
+        for digit, other in ((high, low), (low, high)):
+            if other <= 1 and (module := _NETWORK_MODULES.get(digit)):
                 return f"GreenEye Monitor ({module})"
         return "GreenEye Monitor"
 
@@ -73,13 +74,13 @@ def parse_settings(response: str) -> GemSettings | None:
         packet_format: PacketFormatType | None = PacketFormatType(data[123])
     except ValueError:
         packet_format = None
-    # 7 bytes of module timers and COM2 options, 48 of packet options,
-    # counter and temperature setup (68), then hardware and channel count.
-    hardware = data[250]
-    num_channels = data[251]
-    # Reserved and system (56), HTTP selections (8), packet options (2),
+    # 7 bytes of module timers and COM2 options, 48 of packet options, 68 of counter and
+    # temperature setup, then hardware and channel count.
+    hardware = data[248]
+    num_channels = data[249]
+    # System options, reserved and password (56), HTTP selections (8), packet options (2),
     # net metering (1), chunk size (2), pulse counters (1), then flags.
-    flags = data[322]
+    flags = data[320]
     return GemSettings(
         packet_format=packet_format,
         packet_send_interval=data[124],

@@ -374,12 +374,24 @@ async def test_device_page_shows_model_firmware_and_link(hass: HomeAssistant) ->
         (0x04, "GreenEye Monitor (WiFi/Ethernet)"),
         (0x14, "GreenEye Monitor (WiFi/Ethernet)"),
         (0x41, "GreenEye Monitor (WiFi/Ethernet)"),
+        (0x24, "GreenEye Monitor"),
     ],
 )
 def test_model(hardware: int, model: str) -> None:
     gem = Settings()
-    gem.data[250] = hardware
+    gem.data[248] = hardware
     assert parse_settings(gem.response().decode()).model == model
+
+
+def test_settings_from_a_real_gem() -> None:
+    """A reply recorded by jkeljo's greeneye-monitor library (MIT)."""
+    recorded = (Path(__file__).parent / "real_settings.txt").read_text()
+    settings = parse_settings("ALL\r\n" + recorded.replace("\n", "") + "\r\n")
+    assert settings.num_channels == 32
+    assert settings.temperature_unit == "F"
+    assert settings.packet_format == 8
+    assert settings.packet_send_interval == 5
+    assert settings.hardware == 0xA6
 
 
 @pytest.mark.parametrize(
