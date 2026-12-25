@@ -18,6 +18,7 @@ CONF_NAMES: Final = "names"
 CONF_MODEL: Final = "model"
 CONF_FIRMWARE: Final = "firmware"
 
+CONF_ALLOWED: Final = "allowed"
 CONF_UPDATE_INTERVAL: Final = "update_interval"
 CONF_KIND: Final = "kind"
 CONF_UNIT: Final = "unit"
@@ -46,5 +47,10 @@ MAX_PLAUSIBLE_PULSES_PER_SECOND: Final = 1_000
 RECONNECT_AFTER: Final = 30
 # Pick up changes made on the GEM's own web page.
 SETTINGS_REFRESH: Final = timedelta(hours=1)
+# In Listen mode, anything on the network can connect. Limit what that costs.
+MAX_CONNECTIONS: Final = 16
+MAX_PENDING_GEMS: Final = 5
+# A GEM sends at least every 255 seconds.
+IDLE_CONNECTION_AFTER: Final = 600
 # How long the GEM gets to flush packets before a command is sent.
 PACKET_DELAY_CLEAR: Final = timedelta(seconds=3)
